@@ -194,26 +194,43 @@ def clean_portfolio_csv(df: pd.DataFrame):
 
     return clean_df, warning_msg, None
 # ---------------- CACHED DATA FETCHERS ----------------
-@st.cache_data(ttl=300)  # Cache for 5 minutes (300 seconds)
-def fetch_headlines(tickers):
-    headlines = []
-    headline_pairs = []
-    for t in tickers:
+@st.cache_data(ttl=1800)  # caches for 30 minutes
+def fetch_general_market_news(max_items=6):
+    # Broad market indices instead of specific company stocks
+    index_tickers = ["^NSEI", "^BSESN", "^GSPC"]
+    seen_titles = set()
+    articles = []
+
+    for symbol in index_tickers:
         try:
-            news_items = yf.Ticker(t).news or []
-            for item in news_items[:2]:
-                title = item.get("title") or item.get("content", {}).get("title", "")
-                if title:
-                    headlines.append(f"[{t}] {title}")
-                    headline_pairs.append((t, title))
+            news_items = yf.Ticker(symbol).news or []
+            for item in news_items:
+                # Handles both newer and older yfinance news formats
+                content = item.get("content", item)
+                title = content.get("title") or item.get("title")
+                link = (
+                    (content.get("canonicalUrl") or {}).get("url")
+                    or item.get("link")
+                    or ""
+                )
+                publisher = (
+                    (content.get("provider") or {}).get("displayName")
+                    or item.get("publisher")
+                    or "Market News"
+                )
+
+                if title and title not in seen_titles:
+                    seen_titles.add(title)
+                    articles.append({
+                        "title": title,
+                        "link": link,
+                        "publisher": publisher,
+                    })
+                if len(articles) >= max_items:
+                    return articles
         except Exception:
-            pass
-    return headlines, headline_pairs
-
-
-@st.cache_data(ttl=300)
-def cached_analyze_portfolio(df: pd.DataFrame):
-    return analyze_portfolio(df)
+            continue
+    return articles
 
 # ---------------- HEADER ----------------
 st.markdown("""
@@ -230,62 +247,160 @@ else:
     st.warning("Add your GEMINI_API_KEY in a .env file to enable AI summaries and tutor features.")
     client = None
 
-tab1, tab2, tab3 = st.tabs([
-    "Daily Market News",
-    "Portfolio Analyzer",
-    "AI Finance Tutor"
+st.caption("Your beginner-friendly hub for market news, everyday banking, AI tutoring, and portfolio analysis.")
+
+tab1, tab2, tab3, tab4 = st.tabs([
+    "Market News",
+    "Banking Basics",
+    "AI Tutor",
+    "Portfolio Analyzer"
 ])
 
 # ---------------- TAB 1: DAILY NEWS ----------------
 with tab1:
-    st.markdown('<div class="section-heading">Tracked Companies</div>', unsafe_allow_html=True)
+    st.subheader("Daily Market News")
+    st.write("Top headlines from Indian and global financial markets.")
 
-    # Fixed, non-editable watchlist
-    tickers = ["TCS.NS", "RELIANCE.NS", "AAPL", "NVDA"]
-    badges_html = "".join([f'<span class="ticker-badge">{t}</span>' for t in tickers])
-    st.markdown(badges_html, unsafe_allow_html=True)
+    news = fetch_general_market_news(max_items=6)
 
-    st.markdown('<div class="section-heading">Latest Market Headlines</div>', unsafe_allow_html=True)
-
-    headlines, headline_pairs = fetch_headlines(tickers)
-
-    if headline_pairs:
-        for t, title in headline_pairs:
-            st.markdown(
-                f'<div class="headline-card"><span class="headline-ticker">[{t}]</span>{title}</div>',
-                unsafe_allow_html=True
-            )
+    if not news:
+        st.info("No market headlines available right now. Please try again shortly.")
     else:
-        st.info("Could not fetch live headlines right now. Try again in a moment.")
+        for article in news:
+            if article["link"]:
+                st.markdown(f"- **[{article['title']}]({article['link']})** — *{article['publisher']}*")
+            else:
+                st.markdown(f"- **{article['title']}** — *{article['publisher']}*")
 
-    st.write("")
-    if st.button("Summarize Today's News", type="primary"):
-        if not client:
-            st.error("Gemini model is not loaded. Check your GEMINI_API_KEY in .env.")
-        elif not headlines:
-            st.warning("No headlines loaded yet to summarize.")
-        else:
-            with st.spinner("Summarizing for beginners..."):
+        st.divider()
+        if st.button("Summarize Today's News with AI", key="summarize_news_btn") and client:
+            headlines_text = "\n".join(f"- {a['title']}" for a in news)
+            prompt = (
+                "Summarize these market headlines into 3 short, beginner-friendly bullet points "
+                "explaining what is happening in the markets today. No buy/sell advice.\n\n"
+                f"{headlines_text}"
+            )
+            with st.spinner("Summarizing headlines..."):
                 try:
-                    prompt = (
-                        "Summarize these stock market headlines in 3 short, beginner-friendly bullet points. "
-                        "Explain any jargon in plain English:\n\n" + "\n".join(headlines)
-                    )
                     response = client.models.generate_content(
                         model="gemini-3.5-flash-lite",
-                        contents=prompt
-)
-                    
+                        contents=prompt,
+                    )
                     st.session_state["news_summary"] = response.text
                 except Exception as e:
-                    st.error(f"Could not generate summary: {e}")
+                    st.error(f"Could not summarize news: {e}")
 
-    # Display saved summary even after switching tabs
-    if st.session_state.get("news_summary"):
-        st.success(st.session_state["news_summary"])
-
-# ---------------- TAB 2: PORTFOLIO ANALYZER ----------------
+        if st.session_state.get("news_summary"):
+            st.info(st.session_state["news_summary"])
+                        
+# ---------------- TAB 2: Banking Basics --------------------
 with tab2:
+    st.subheader("Banking Basics")
+    st.write("Quick, beginner-friendly guides for everyday banking tasks.")
+
+    topic = st.selectbox(
+        "Choose a topic to learn:",
+        [
+            "Depositing & Withdrawing Cash",
+            "Digital Transfers (UPI, IMPS, NEFT, RTGS)",
+            "Cheques & KYC Basics",
+            "Savings vs. Current Accounts & Cards",
+        ],
+    )
+
+    # Clear the old AI example if the user switches topics
+    if st.session_state.get("last_banking_topic") != topic:
+        st.session_state["banking_answer"] = None
+        st.session_state["last_banking_topic"] = topic
+
+    if topic == "Depositing & Withdrawing Cash":
+        with st.expander("ATM Withdrawal", expanded=True):
+            st.markdown(
+                "1. Insert card and select language\n"
+                "2. Choose account type (Savings/Current)\n"
+                "3. Enter amount and PIN\n"
+                "4. Collect cash, receipt, and card"
+            )
+        with st.expander("Cash Deposit Machine (CDM)"):
+            st.markdown(
+                "1. Insert card or enter your account number\n"
+                "2. Place flat, unstapled notes in the tray\n"
+                "3. Confirm the total count on screen\n"
+                "4. Collect your receipt"
+            )
+        with st.expander("Bank Branch Slip"):
+            st.markdown(
+                "Fill out a **pay-in/deposit slip** (date, account number, name, denomination breakdown) "
+                "or a **withdrawal slip** and submit it at the teller counter."
+            )
+
+    elif topic == "Digital Transfers (UPI, IMPS, NEFT, RTGS)":
+        transfer_df = pd.DataFrame([
+            {"Method": "UPI", "Speed": "Instant", "Availability": "24/7", "Best For": "Everyday mobile payments"},
+            {"Method": "IMPS", "Speed": "Instant", "Availability": "24/7", "Best For": "Bank-to-bank urgent transfers"},
+            {"Method": "NEFT", "Speed": "Half-hourly batches", "Availability": "24/7", "Best For": "Any amount, no minimum"},
+            {"Method": "RTGS", "Speed": "Instant", "Availability": "24/7", "Best For": "High-value (₹2 lakh+)"},
+        ])
+        st.dataframe(transfer_df, use_container_width=True, hide_index=True)
+
+    elif topic == "Cheques & KYC Basics":
+        with st.expander("Writing a Cheque", expanded=True):
+            st.markdown(
+                "* Write the **date**, **payee name**, and amount in **words & figures** (end words with *\"Only\"*).\n"
+                "* Sign exactly as per your bank records.\n"
+                "* Cross the top-left corner with two lines (`A/C Payee`) for safety."
+            )
+        with st.expander("KYC (Know Your Customer)"):
+            st.markdown(
+                "Mandatory identity and address verification required by banks using documents like "
+                "**Aadhaar**, **PAN**, **passport**, or **voter ID**."
+            )
+
+    elif topic == "Savings vs. Current Accounts & Cards":
+        with st.expander("Savings vs. Current Account", expanded=True):
+            st.markdown(
+                "* **Savings Account:** For individuals; earns interest on your balance with daily transaction limits.\n"
+                "* **Current Account:** For businesses; supports high-volume daily transactions, usually with zero interest."
+            )
+        with st.expander("Debit vs. Credit Card"):
+            st.markdown(
+                "* **Debit Card:** Pulls money straight from your bank balance.\n"
+                "* **Credit Card:** Lets you borrow up to a set limit and pay the bill later."
+            )
+    st.divider()
+    st.markdown("### Have a different banking doubt?")
+    banking_q = st.text_input(
+        "Ask anything about banks, accounts, cards, loans, or transfers:",
+        placeholder="e.g., What is an IFSC code? or Give me an example of RTGS",
+        key="banking_question_input",
+    )
+
+    if st.button("Get Answer", type="primary", key="bank_ask_btn") and client:
+        if not banking_q.strip():
+            st.warning("Please type a banking question first.")
+        else:
+            prompt = (
+                "You are a helpful banking basics guide for beginners in India. "
+                "Answer this question clearly and practically in under 5 sentences, "
+                "including a short real-life example if helpful. "
+                "Handle minor typos gracefully. Do NOT give personal financial advice.\n\n"
+                f"Question: {banking_q.strip()}"
+            )
+            with st.spinner("Finding answer..."):
+                try:
+                    response = client.models.generate_content(
+                        model="gemini-3.5-flash-lite",
+                        contents=prompt,
+                    )
+                    st.session_state["banking_answer"] = response.text
+                except Exception as e:
+                    st.error(f"Could not generate answer: {e}")
+
+    if st.session_state.get("banking_answer"):
+        st.info(st.session_state["banking_answer"])
+   
+#-------------------tab 4:Portfolio Analyzer------------------------
+with tab4:
     st.markdown('<div class="section-heading">Portfolio Report Card</div>', unsafe_allow_html=True)
     st.write("Upload a CSV with columns: `Ticker`, `Shares`, `Buy_Price` (or load the sample portfolio below).")
 
