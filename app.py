@@ -146,6 +146,7 @@ html, body, [class*="css"] {
 </style>
 """, unsafe_allow_html=True)
 
+
 # ---------------- CSV VALIDATION HELPER ----------------
 def clean_portfolio_csv(df: pd.DataFrame):
     """Validates headers, removes empty/invalid rows, and returns (clean_df, warning_msg, error_msg)."""
@@ -193,6 +194,8 @@ def clean_portfolio_csv(df: pd.DataFrame):
         warning_msg = f"Skipped {dropped} row(s) containing empty values or invalid numbers."
 
     return clean_df, warning_msg, None
+
+
 # ---------------- CACHED DATA FETCHERS ----------------
 @st.cache_data(ttl=1800)  # caches for 30 minutes
 def fetch_general_market_news(max_items=6):
@@ -231,6 +234,12 @@ def fetch_general_market_news(max_items=6):
         except Exception:
             continue
     return articles
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_analyze_portfolio(df):
+    return analyze_portfolio(df)
+
 
 # ---------------- HEADER ----------------
 st.markdown("""
@@ -292,8 +301,8 @@ with tab1:
 
         if st.session_state.get("news_summary"):
             st.info(st.session_state["news_summary"])
-                        
-# ---------------- TAB 2: Banking Basics --------------------
+
+# ---------------- TAB 2: BANKING BASICS ----------------
 with tab2:
     st.subheader("Banking Basics")
     st.write("Quick, beginner-friendly guides for everyday banking tasks.")
@@ -308,7 +317,7 @@ with tab2:
         ],
     )
 
-    # Clear the old AI example if the user switches topics
+    # Clear the old AI answer if the user switches topics
     if st.session_state.get("last_banking_topic") != topic:
         st.session_state["banking_answer"] = None
         st.session_state["last_banking_topic"] = topic
@@ -367,6 +376,7 @@ with tab2:
                 "* **Debit Card:** Pulls money straight from your bank balance.\n"
                 "* **Credit Card:** Lets you borrow up to a set limit and pay the bill later."
             )
+
     st.divider()
     st.markdown("### Have a different banking doubt?")
     banking_q = st.text_input(
@@ -398,8 +408,70 @@ with tab2:
 
     if st.session_state.get("banking_answer"):
         st.info(st.session_state["banking_answer"])
-   
-#-------------------tab 4:Portfolio Analyzer------------------------
+
+# ---------------- TAB 3: AI FINANCE TUTOR ----------------
+with tab3:
+    st.markdown('<div class="section-heading">Beginner Finance Academy</div>', unsafe_allow_html=True)
+
+    with st.expander("What is Compounding?"):
+        st.write("Compounding means earning returns on both your original money and the returns you already earned. Over years, it grows like a snowball.")
+    with st.expander("Stocks vs. ETFs"):
+        st.write("A stock is a piece of one company (higher risk). An ETF bundles many companies together (built-in diversification).")
+    with st.expander("Risk vs. Return"):
+        st.write("Higher potential return usually comes with higher risk of losing money in the short term.")
+
+    st.divider()
+    st.markdown('<div class="section-heading">Ask the AI Tutor</div>', unsafe_allow_html=True)
+
+    # Initialize chat history
+    if "chat_history" not in st.session_state:
+        st.session_state["chat_history"] = []
+
+    # Optional button to clear chat
+    if st.session_state["chat_history"]:
+        if st.button("Clear Chat"):
+            st.session_state["chat_history"] = []
+            st.rerun()
+
+    # Display previous messages
+    for msg in st.session_state["chat_history"]:
+        with st.chat_message(msg["role"]):
+            st.write(msg["content"])
+
+    user_q = st.chat_input("Ask a question (e.g., What is a P/E ratio?)")
+    if user_q and client:
+        # Save and display user message
+        st.session_state["chat_history"].append({"role": "user", "content": user_q})
+        with st.chat_message("user"):
+            st.write(user_q)
+
+        # Build recent conversation context (last 6 messages)
+        history_text = "\n".join(
+            f"{m['role'].capitalize()}: {m['content']}"
+            for m in st.session_state["chat_history"][-6:]
+        )
+
+        with st.chat_message("assistant"):
+            with st.spinner("Thinking..."):
+                try:
+                    prompt = (
+                        "You are a friendly finance tutor for a college beginner. "
+                        "Understand the user's question even if it has spelling or grammar mistakes. "
+                        "Use the conversation history to answer follow-up questions clearly in under 5 sentences.\n\n"
+                        f"{history_text}\nAssistant:"
+                    )
+                    response = client.models.generate_content(
+                        model="gemini-3.5-flash-lite",
+                        contents=prompt
+                    )
+
+                    reply = response.text
+                    st.write(reply)
+                    st.session_state["chat_history"].append({"role": "assistant", "content": reply})
+                except Exception as e:
+                    st.error(f"Could not answer right now: {e}")
+
+# ---------------- TAB 4: PORTFOLIO ANALYZER ----------------
 with tab4:
     st.markdown('<div class="section-heading">Portfolio Report Card</div>', unsafe_allow_html=True)
     st.write("Upload a CSV with columns: `Ticker`, `Shares`, `Buy_Price` (or load the sample portfolio below).")
@@ -413,6 +485,7 @@ with tab4:
             st.session_state["csv_warning"] = None
             st.session_state["csv_error"] = None
             st.session_state["portfolio_feedback"] = None
+
     if uploaded_file is not None:
         try:
             raw_df = pd.read_csv(uploaded_file)
@@ -524,68 +597,7 @@ with tab4:
         if st.session_state.get("portfolio_feedback"):
             st.info(st.session_state["portfolio_feedback"])
 
-# ---------------- TAB 3: AI FINANCE TUTOR ----------------
-with tab3:
-    st.markdown('<div class="section-heading">Beginner Finance Academy</div>', unsafe_allow_html=True)
-
-    with st.expander("What is Compounding?"):
-        st.write("Compounding means earning returns on both your original money and the returns you already earned. Over years, it grows like a snowball.")
-    with st.expander("Stocks vs. ETFs"):
-        st.write("A stock is a piece of one company (higher risk). An ETF bundles many companies together (built-in diversification).")
-    with st.expander("Risk vs. Return"):
-        st.write("Higher potential return usually comes with higher risk of losing money in the short term.")
-
-    st.divider()
-    st.markdown('<div class="section-heading">Ask the AI Tutor</div>', unsafe_allow_html=True)
-
-    # Initialize chat history
-    if "chat_history" not in st.session_state:
-        st.session_state["chat_history"] = []
-
-    # Optional button to clear chat
-    if st.session_state["chat_history"]:
-        if st.button("Clear Chat"):
-            st.session_state["chat_history"] = []
-            st.rerun()
-
-    # Display previous messages
-    for msg in st.session_state["chat_history"]:
-        with st.chat_message(msg["role"]):
-            st.write(msg["content"])
-
-    user_q = st.chat_input("Ask a question (e.g., What is a P/E ratio?)")
-    if user_q and client:
-        # Save and display user message
-        st.session_state["chat_history"].append({"role": "user", "content": user_q})
-        with st.chat_message("user"):
-            st.write(user_q)
-
-        # Build recent conversation context (last 6 messages)
-        history_text = "\n".join(
-            f"{m['role'].capitalize()}: {m['content']}"
-            for m in st.session_state["chat_history"][-6:]
-        )
-
-        with st.chat_message("assistant"):
-            with st.spinner("Thinking..."):
-                try:
-                    prompt = (
-                        "You are a friendly finance tutor for a college beginner. "
-                        "Understand the user's question even if it has spelling or grammar mistakes. "
-                        "Use the conversation history to answer follow-up questions clearly in under 5 sentences.\n\n"
-                        f"{history_text}\nAssistant:"
-                    )
-                    response = client.models.generate_content(
-                       model="gemini-3.5-flash-lite",
-                       contents=prompt
-)
-                    
-                    reply = response.text
-                    st.write(reply)
-                    st.session_state["chat_history"].append({"role": "assistant", "content": reply})
-                except Exception as e:
-                    st.error(f"Could not answer right now: {e}")
-    # ---------------- FOOTER DISCLAIMER ----------------
+# ---------------- FOOTER DISCLAIMER ----------------
 st.divider()
 st.markdown(
     """
